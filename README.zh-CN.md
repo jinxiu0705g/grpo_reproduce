@@ -2,21 +2,36 @@
 
 [![Tests](https://github.com/jinxiu0705g/grpo_reproduce/actions/workflows/tests.yml/badge.svg)](https://github.com/jinxiu0705g/grpo_reproduce/actions/workflows/tests.yml) · [English](README.md) · [单卡实验方案](llm/README.md) · [Apache 2.0](LICENSE)
 
-**当一个好回答的概率比是 1.24，裁剪上限设成 1.20 和 1.28，梯度会差多少？**
+**放宽 GRPO 裁剪上界，能让模型多答对几道数学题吗？** 在 Qwen2.5-0.5B-Instruct 和 GSM8K 的 12 次训练中，上界从 1.20 放宽到 1.28 后，测试准确率平均下降 **0.52 个百分点**。对两种聚合方式取平均，三个种子的变化方向一致。
 
-这个 PyTorch 小实验用一次反向传播给出答案，再用四个问题的二进制任务检查梯度如何改变策略。只需要 CPU。研究范围是分组优势、裁剪、KL 正则和损失聚合。下面的表格全部来自 CPU 实验。
+[![四种配置的训练奖励曲线与三个种子的测试集成绩](llm/results/overview.png)](llm/results/README.zh-CN.md)
 
 ## 真实模型实验
 
-[单卡训练代码](llm/train.py) 使用 Qwen2.5-0.5B-Instruct 和 GSM8K。把裁剪上界 1.20、1.28 与序列平均、token 平均交叉组合，每组使用相同的三个种子。首尾各评测 1,319 道测试题，训练中使用独立的 256 道开发集题目。记录正优势且概率比落在 (1.20, 1.28] 内的 token 占比，检验两种上界实际影响了多少样本。
+单张 A800 上依次跑完四种配置，每种三个配对种子。初始模型按严格数值格式答对 416 / 1,319 题（31.54%）。下表是第 150 步在相同测试题上的贪心解码准确率，± 后为跨种子的样本标准差，单位为百分点。
 
-短程集成测试已通过，完整对照结果待汇总。[运行说明](llm/README.md) · [评分器](llm/reward.py) · [配对统计](llm/plot.py)
+| 聚合方式 | 上界 1.20 | 上界 1.28 | 放宽上界后的变化 |
+| --- | ---: | ---: | ---: |
+| 按回答平均 | 50.39% ± 0.74 | 50.01% ± 0.50 | −0.38 个百分点 |
+| 按 token 平均 | **50.97% ± 1.03** | 50.32% ± 1.79 | −0.66 个百分点 |
+
+上界 1.20 时，改用 token 平均后，三个种子分别净多答对 10 题、少答对 2 题、多答对 15 题。平均提升 **0.58 个百分点**，方向随种子变化。训练前后总分的变化也可能包含答案格式遵循度的提高。
+
+[完整中文分析](llm/results/README.zh-CN.md) · [六项训练曲线](llm/results/training.png) · [11 个采样 KL 尖峰](llm/results/stability.png) · [逐次结果](llm/results/summary.md) · [单卡训练](llm/README.md)
+
+在仓库根目录复核数值和重绘曲线。第一条命令只需 Python 3.11 或更高版本。
+
+```bash
+python -m llm.study
+python -m pip install matplotlib==3.11.2 numpy==1.26.4
+python -m llm.figures.gen_fig_study --out runs/rebuilt
+```
+
+## CPU 梯度实验
 
 [目标函数](objective.py) · [实验入口](experiment.py) · [目标函数测试](test_objective.py)
 
-## 快速复现
-
-在 Python 3.11 虚拟环境中运行，唯一直接依赖是 PyTorch。已在 PyTorch 2.16.0+cpu 上测试。
+在 Python 3.11 虚拟环境中运行下方的小型实验，唯一直接依赖是 PyTorch。
 
 ```bash
 python -m pip install -r requirements.txt --index-url https://download.pytorch.org/whl/cpu
@@ -54,4 +69,4 @@ python experiment.py --seed 7 --sweep
 
 - `new / old / ref / mask` 的形状是 `[问题数, 每题回答数, token 数]`，奖励为前两维。逐问题归一化，常数奖励组策略项梯度为零。旧策略、参考策略与奖励均停止梯度。
 - 先屏蔽 padding 再求指数，拒绝全空回答。按 [DeepSeekMath，式 4](https://arxiv.org/html/2402.03300v3) 取 `d = log π_ref − log π_new`，KL 样本项为 `expm1(d) − d`。
-- 非对称裁剪与 token 级聚合参考 [DAPO](https://arxiv.org/abs/2503.14476)，两个机制可独立设置。训练对照只改变裁剪上限，未包含动态采样或超长奖励塑形。
+- 非对称裁剪与 token 级聚合参考 [DAPO](https://arxiv.org/abs/2503.14476)，两个机制可独立设置。CPU 微型训练只改变裁剪上限，GSM8K 实验交叉比较两个因素。两者均未加入动态采样或超长奖励塑形。

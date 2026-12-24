@@ -1,6 +1,8 @@
 # Single-GPU ablation on GSM8K
 
-[中文概览](../README.zh-CN.md) · [Trainer](train.py) · [Scoring](reward.py) · [Reports](plot.py)
+[Results and curves](results/README.md) · [中文分析](results/README.zh-CN.md) · [Trainer](train.py) · [Scoring](reward.py) · [Reports](plot.py)
+
+The 12 archived runs used [5676e67](https://github.com/jinxiu0705g/grpo_reproduce/tree/5676e67b16c4b406a2b9b0f9d31be20c6cdcd514). Run `python -m llm.study` from the current repository root to verify them without a GPU. For new runs the trainer also rejects nonfinite gradient norms before the optimizer step and records the maximum per-token sampled KL penalty, maximum pre-clip norm and fraction of updates above norm 1. A mean sampled KL above 1 is flagged for review. This diagnostic leaves the loss and samples unchanged.
 
 The primary outcome is greedy exact-match accuracy at rollout 150. Compare paired changes in percentage points across seeds 0, 1 and 2. Each seed shares the same question order across four conditions. A 256-question development set is held out from the 7,473 training rows with seed 42. The 1,319 test questions are evaluated at steps 0 and 150 only. The development checkpoint with the highest score is not selected.
 
