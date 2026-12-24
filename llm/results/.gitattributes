@@ -1,0 +1,5 @@
+records/**/*.json text eol=lf
+records/**/*.jsonl text eol=lf
+*.csv text eol=lf
+*.png binary
+*.pdf binary
