@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 from objective import Config, objective  # noqa: E402
 from llm.records import CONDITIONS, append, digest, read_json, trim_logs, validate, write_json
 from llm.reward import gold_answer, reward  # noqa: E402
+from llm.updates import clipped_update
 
 SYSTEM = "Please reason step by step, and put your final answer within \\boxed{}."
 
@@ -134,7 +135,7 @@ def main():
     random.Random(a.seed).shuffle(order)
     files = [Path(a.data) / (s + ".jsonl") for s in ("train", "test")]
     files += [Path(a.model) / f for f in ("model.safetensors", "config.json", "tokenizer.json", "tokenizer_config.json")]
-    files += [ROOT / f for f in ("objective.py", "llm/train.py", "llm/reward.py", "llm/records.py")]
+    files += [ROOT / f for f in ("objective.py", "llm/train.py", "llm/reward.py", "llm/records.py", "llm/updates.py")]
     meta = {k: v for k, v in vars(a).items() if k != "resume"}
     meta.update(test_n=len(test), train_n=len(train), dev_seed=42, python=platform.python_version(),
                 device=torch.cuda.get_device_name(), hashes={str(p.relative_to(ROOT) if p.is_absolute() and p.is_relative_to(ROOT) else p): digest(p) for p in files},
@@ -224,7 +225,7 @@ def main():
 
         policy.train()
         stats = {"clip_low": 0.0, "clip_high": 0.0, "kl": 0.0, "tok": 0, "loss": 0.0, "gnorm": []}
-        stats.update(band=0, pos=0, long_mass=0., mass=0., long_count=0, length_count=0)
+        stats.update(band=0, pos=0, long_mass=0., mass=0., long_count=0, length_count=0, max_kl=0.)
         mbs = list(range(0, a.prompts, a.minibatch))
         for epoch in range(a.epochs):
             random.Random(a.seed * 7919 + step * 31 + epoch).shuffle(mbs)
@@ -266,10 +267,11 @@ def main():
                         stats["clip_high"] += ((ratio > 1 + a.high) & (adv > 0) & mask).sum().item()
                         stats["clip_low"] += ((ratio < 1 - a.low) & (adv < 0) & mask).sum().item()
                         d = (refl[q] - new).masked_fill(~mask, 0)
-                        stats["kl"] += (torch.expm1(d) - d).masked_fill(~mask, 0).sum().item()
+                        sampled_kl = torch.expm1(d) - d  # padding has d=0
+                        stats["kl"] += sampled_kl.sum().item()
+                        stats["max_kl"] = max(stats["max_kl"], sampled_kl.max().item())
                         stats["tok"] += mask.sum().item()
-                stats["gnorm"].append(torch.nn.utils.clip_grad_norm_(policy.parameters(), 1.0).item())
-                opt.step()
+                stats["gnorm"].append(clipped_update(policy, opt))
         sync_weights(llm, policy)
 
         groups_solved = (R.min(1).values == 1).float().mean().item()
@@ -280,6 +282,8 @@ def main():
             "entropy": sum(ents) / ntok, "clip_high": stats["clip_high"] / stats["tok"],
             "clip_low": stats["clip_low"] / stats["tok"], "kl": stats["kl"] / stats["tok"],
             "loss": stats["loss"], "gnorm": sum(stats["gnorm"]) / len(stats["gnorm"]),
+            "max_token_kl": stats["max_kl"], "max_gnorm": max(stats["gnorm"]),
+            "grad_clip_fraction": sum(x > 1.0 for x in stats["gnorm"]) / len(stats["gnorm"]),
             "mixed": 1 - groups_solved - groups_failed,
             "clip_band": stats["band"] / stats["tok"], "pos_tokens": stats["pos"],
             "band_tokens": stats["band"], "token_visits": stats["tok"],
@@ -289,6 +293,9 @@ def main():
             "mem_gb": torch.cuda.max_memory_allocated() / 2**30,
         }
         append(out / "train.jsonl", rec)
+        if rec["kl"] > 1.0:
+            print(f"[{a.run}] step {step} sampled KL alert mean={rec['kl']:.5g} "
+                  f"max_token={rec['max_token_kl']:.5g} max_preclip_norm={rec['max_gnorm']:.5g}", flush=True)
         print(f"[{a.run}] step {step} reward={rec['reward']:.3f} ent={rec['entropy']:.3f} "
               f"clip_hi={rec['clip_high']:.4f} len={rec['len']:.0f} {rec['t_step']:.0f}s", flush=True)
         if step % a.eval_every == 0 or step == a.steps:
